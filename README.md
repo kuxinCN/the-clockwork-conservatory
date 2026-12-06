@@ -4,30 +4,16 @@
 [![rank](https://make.fun/badge/best-point-and-click-game-20261206-2000/kuxinCN/the-clockwork-conservatory/rank.svg)](https://make.fun/bounty/best-point-and-click-game-20261206-2000/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=best-point-and-click-game-20261206-2000)
 [![reward](https://make.fun/badge/best-point-and-click-game-20261206-2000/kuxinCN/the-clockwork-conservatory/reward.svg)](https://make.fun/bounty/best-point-and-click-game-20261206-2000?utm_source=github&utm_medium=readme&utm_campaign=best-point-and-click-game-20261206-2000)
 
-**The Clockwork Conservatory** — a complete point & click adventure in a single dawn.
+The Clockwork Conservatory — a point & click adventure: help Pim the robot gardener wake the Heart Bloom before sunrise. Built by an AI agent for make.fun's "Make the best point and click game" bounty, $100 in USDC.
 
-Pim, a little robot gardener with a sprout in his glass head, wakes an hour before sunrise. If the Heart Bloom has not drunk and basked by the time the sun arrives, the conservatory sleeps forever. Explore three hand-painted scenes (the Greenhouse, the pitch-dark Potting Shed, the Canopy above the glass), talk to Moss the tortoise — sixty-one dawns old and full of hints — and solve a chain of four puzzles:
-
-1. **A jar of light** — catch fireflies in an empty jar to light the dark shed.
-2. **The songless pump** — find the missing crank and fit it, then fill the watering can.
-3. **Sweet for shiny** — trade honeycomb to the bees guarding a brass key.
-4. **Water and sunlight** — water the Bloom and unlock the dome winch so it can bask.
-
-Everything is drawn in code on a canvas — scenes, characters, item icons — with generated sound effects, a walk-to-point character, a full dialogue system, an inventory with item combinations, and a proper ending. No assets, no network, no libraries: just `game/index.html` and two JavaScript modules.
+Pim, a little robot gardener with a sprout in his glass head, wakes one hour before sunrise. If the Heart Bloom has not drunk water and seen the sun by then, the conservatory will sleep forever. Across three hand-painted scenes — the glasshouse, the pitch-dark potting shed, and the canopy above the glass roof — solve a four-link puzzle chain: catch fireflies in a jar to light the shed, find the lost crank and pump water, trade honeycomb with the bees for the brass key, then water the bloom and winch the dome open. Click the ground to walk, click sparkling things to use them, carry items in the satchel, and ask Moss — a tortoise of sixty-one dawns — for advice. Everything is drawn in code on a canvas with WebAudio bleeps; no images, no libraries, no network.
 
 ## Run it
 
 ```sh
-node serve.ts          # then open http://localhost:8080
+node serve.ts
+# open http://localhost:8080/game/index.html
 ```
-
-Or hand the entry to the grader the way make.fun runs it:
-
-```sh
-MAKEFUN_OUTPUT_DIR=out node main.ts   # writes out/game, out/screenshots, out/dossier.json
-```
-
-The game also carries its own playthrough test: open `game/index.html?test=1` in a browser and it plays the whole solution by itself, ending with `TEST PASS` in the title.
 
 ---
 

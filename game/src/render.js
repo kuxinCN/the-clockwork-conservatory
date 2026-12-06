@@ -1,571 +1,873 @@
-// render.js — every picture in The Clockwork Conservatory is painted here, in code:
-// layered gradients, silhouettes and glows on a 2D canvas. No image files, no network.
-'use strict';
+// Drawing only: the world's state and the current screen in, pixels out. The 1280x720 playfield
+// is scaled to fit the window and centred, the margin filled with the backdrop colour. Everything
+// is drawn with canvas paths — glass domes, plants, the robot, the tortoise, the bloom — no
+// images, no external assets. The same state always paints the same frame: animation comes only
+// from state.elapsed, which shot mode fixes, so screenshots are deterministic.
 
-export const W = 1280;
-export const H = 720;
-export const PLAY_H = 576; // scene area; the panel below holds dialogue + inventory
+import { FIELD, FONT, ITEMS, PALETTE, UI_FONT } from './config.js';
+import { HOTSPOTS, SCENE_CANOPY, SCENE_GREENHOUSE, SCENE_SHED } from './world.js';
 
-function lgrad(ctx, x0, y0, x1, y1, stops) {
-  const g = ctx.createLinearGradient(x0, y0, x1, y1);
-  for (const [o, c] of stops) g.addColorStop(o, c);
-  return g;
-}
-function rgrad(ctx, x, y, r0, r1, stops) {
-  const g = ctx.createRadialGradient(x, y, r0, x, y, r1);
-  for (const [o, c] of stops) g.addColorStop(o, c);
-  return g;
-}
-function ellipse(ctx, x, y, rx, ry, color) {
-  ctx.fillStyle = color;
-  ctx.beginPath(); ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2); ctx.fill();
-}
-function rr(ctx, x, y, w, h, r, color) {
-  ctx.fillStyle = color;
-  ctx.beginPath(); ctx.roundRect(x, y, w, h, r); ctx.fill();
+export const SCREEN_TITLE = 'title';
+export const SCREEN_PLAY = 'play';
+export const SCREEN_END = 'end';
+
+const TAU = Math.PI * 2;
+
+function roundRect(context, x, y, width, height, radius) {
+  context.beginPath();
+  context.moveTo(x + radius, y);
+  context.arcTo(x + width, y, x + width, y + height, radius);
+  context.arcTo(x + width, y + height, x, y + height, radius);
+  context.arcTo(x, y + height, x, y, radius);
+  context.arcTo(x, y, x + width, y, radius);
+  context.closePath();
 }
 
-// ---------------------------------------------------------------- item icons
-export function drawItemIcon(ctx, id, x, y, s) {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.lineWidth = Math.max(2, s * 0.07);
-  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-  const u = s / 48; // icons are drawn in a 48x48 box
-  ctx.scale(u, u);
-  ctx.translate(-24, -24);
-  if (id === 'jar_empty' || id === 'jar_fireflies') {
-    ctx.strokeStyle = '#cfe8ff'; ctx.fillStyle = 'rgba(190,225,255,0.16)';
-    ctx.beginPath(); ctx.roundRect(13, 10, 22, 30, 5); ctx.fill(); ctx.stroke();
-    ctx.strokeStyle = '#8a6f3c'; ctx.beginPath(); ctx.moveTo(15, 10); ctx.lineTo(33, 10); ctx.stroke();
-    if (id === 'jar_fireflies') {
-      ctx.fillStyle = '#ffe066';
-      for (const [fx, fy, fr] of [[20, 22, 2.6], [27, 29, 3.1], [21, 33, 2.2]]) { ctx.beginPath(); ctx.arc(fx, fy, fr, 0, 7); ctx.fill(); }
-      ctx.fillStyle = 'rgba(255,224,102,0.25)';
-      ctx.beginPath(); ctx.arc(24, 27, 11, 0, 7); ctx.fill();
+function ellipse(context, x, y, radiusX, radiusY) {
+  context.beginPath();
+  context.ellipse(x, y, radiusX, radiusY, 0, 0, TAU);
+}
+
+export function createRenderer(canvas) {
+  const context = canvas.getContext('2d');
+  const view = { scale: 1, x: 0, y: 0 };
+
+  function resize() {
+    const ratio = window.devicePixelRatio || 1;
+    const width = Math.round(window.innerWidth * ratio);
+    const height = Math.round(window.innerHeight * ratio);
+    canvas.width = width;
+    canvas.height = height;
+    view.scale = Math.min(width / FIELD.width, height / FIELD.height);
+    view.x = (width - FIELD.width * view.scale) / 2;
+    view.y = (height - FIELD.height * view.scale) / 2;
+  }
+
+  const fonts = new Map();
+  function font(size, serif) {
+    const key = `${size}:${serif ? 's' : 'u'}`;
+    if (!fonts.has(key)) fonts.set(key, `${size}px ${serif ? FONT : UI_FONT}`);
+    return fonts.get(key);
+  }
+
+  function text(value, x, y, size, color, align, serif) {
+    context.font = font(size, serif);
+    context.fillStyle = color;
+    context.textAlign = align ?? 'left';
+    context.textBaseline = 'alphabetic';
+    context.fillText(value, x, y);
+  }
+
+  /** Wrap `value` into lines that fit `maxWidth` at `size`. */
+  function wrapLines(value, maxWidth, size, serif) {
+    context.font = font(size, serif);
+    const words = value.split(' ');
+    const lines = [];
+    let line = '';
+    for (const word of words) {
+      const next = line === '' ? word : `${line} ${word}`;
+      if (context.measureText(next).width > maxWidth && line !== '') {
+        lines.push(line);
+        line = word;
+      } else {
+        line = next;
+      }
     }
-  } else if (id === 'crank') {
-    ctx.strokeStyle = '#d9a441';
-    ctx.beginPath(); ctx.moveTo(10, 34); ctx.lineTo(26, 34); ctx.lineTo(26, 16); ctx.lineTo(38, 16); ctx.stroke();
-    ctx.fillStyle = '#8a5a2b'; ctx.beginPath(); ctx.arc(38, 16, 4.6, 0, 7); ctx.fill();
-    ctx.fillStyle = '#f2c14e'; ctx.beginPath(); ctx.arc(10, 34, 5, 0, 7); ctx.fill();
-  } else if (id === 'honeycomb') {
-    ctx.fillStyle = '#f6b73c'; ctx.strokeStyle = '#c47f17';
-    for (const [hx, hy] of [[17, 18], [28, 18], [22.5, 27], [17, 36], [28, 36]]) {
-      ctx.beginPath();
-      for (let i = 0; i < 6; i++) { const a = Math.PI / 3 * i + 0.5; const px = hx + 6.4 * Math.cos(a), py = hy + 6.4 * Math.sin(a); i ? ctx.lineTo(px, py) : ctx.moveTo(px, py); }
-      ctx.closePath(); ctx.fill(); ctx.stroke();
+    if (line !== '') lines.push(line);
+    return lines;
+  }
+
+  // ---------- shared pieces ----------
+
+  function drawFloor() {
+    context.fillStyle = PALETTE.floor;
+    context.fillRect(0, FIELD.groundY, FIELD.width, FIELD.barY - FIELD.groundY);
+    context.fillStyle = PALETTE.floorLight;
+    for (let x = 0; x < FIELD.width; x += 80) {
+      context.fillRect(x, FIELD.groundY, 2, FIELD.barY - FIELD.groundY);
     }
-  } else if (id === 'key') {
-    ctx.strokeStyle = '#f2c14e';
-    ctx.beginPath(); ctx.arc(17, 17, 7.5, 0, 7); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(22.5, 22.5); ctx.lineTo(38, 38); ctx.moveTo(31, 31); ctx.lineTo(37, 27); ctx.moveTo(35, 35); ctx.lineTo(40, 31); ctx.stroke();
-  } else if (id === 'can_empty' || id === 'can_full') {
-    ctx.fillStyle = id === 'can_full' ? '#5b8dd9' : '#7d8aa0';
-    ctx.beginPath(); ctx.moveTo(14, 16); ctx.lineTo(34, 16); ctx.lineTo(31, 40); ctx.lineTo(17, 40); ctx.closePath(); ctx.fill();
-    ctx.strokeStyle = '#e8b23a';
-    ctx.beginPath(); ctx.moveTo(34, 20); ctx.quadraticCurveTo(45, 24, 40, 33); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(14, 22); ctx.lineTo(6, 15); ctx.stroke();
-    ctx.fillStyle = '#e8b23a'; ctx.beginPath(); ctx.arc(6, 14, 3, 0, 7); ctx.fill();
-    if (id === 'can_full') { ctx.fillStyle = '#bfe0ff'; ellipse(ctx, 24, 13, 9, 3, '#bfe0ff'); }
   }
-  ctx.restore();
-}
 
-// ------------------------------------------------------------------- helpers
-function plantSilhouette(ctx, x, base, s, color, flip) {
-  ctx.save(); ctx.translate(x, base); ctx.scale(flip * s, s);
-  ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = 5; ctx.lineCap = 'round';
-  ctx.beginPath(); ctx.moveTo(0, 0); ctx.quadraticCurveTo(4, -46, -3, -84); ctx.stroke();
-  for (const [lx, ly, a] of [[-3, -80, -0.7], [-1, -58, 0.8], [-2, -36, -0.9]]) {
-    ctx.save(); ctx.translate(lx, ly); ctx.rotate(a);
-    ctx.beginPath(); ctx.ellipse(16, 0, 17, 6.5, 0, 0, Math.PI * 2); ctx.fill(); ctx.restore();
-  }
-  ctx.restore();
-}
-
-function drawPim(ctx, G) {
-  const p = G.pim;
-  const bob = p.walking ? Math.abs(Math.sin(p.phase)) * 4 : Math.sin(G.t * 1.6) * 1.6;
-  const x = p.x, y = p.y - bob;
-  ctx.save(); ctx.translate(x, y);
-  // shadow
-  ellipse(ctx, 0, 4 + bob, 30, 7, 'rgba(0,0,0,0.30)');
-  // legs
-  ctx.strokeStyle = '#3c465e'; ctx.lineWidth = 7; ctx.lineCap = 'round';
-  const lp = p.walking ? Math.sin(p.phase) * 10 : 0;
-  ctx.beginPath(); ctx.moveTo(-8, -26); ctx.lineTo(-9 + lp, -2); ctx.moveTo(8, -26); ctx.lineTo(9 - lp, -2); ctx.stroke();
-  // body: rounded copper pot-belly
-  const body = lgrad(ctx, -24, -78, 24, -20, [[0, '#e8975a'], [0.55, '#c96f35'], [1, '#9c4f22']]);
-  rr(ctx, -25, -80, 50, 56, 20, body);
-  ctx.fillStyle = 'rgba(255,255,255,0.20)'; ellipse(ctx, -9, -62, 9, 15, 'rgba(255,255,255,0.20)');
-  // belly gauge
-  ellipse(ctx, 4, -46, 9, 9, '#ffe9b0');
-  ctx.strokeStyle = '#7a3c14'; ctx.lineWidth = 2;
-  ctx.beginPath(); ctx.moveTo(4, -46); ctx.lineTo(4 + Math.sin(G.t * 2) * 5, -51); ctx.stroke();
-  // scarf
-  rr(ctx, -24, -84, 48, 10, 5, '#3f9e63');
-  ctx.fillStyle = '#358552'; ctx.beginPath(); ctx.moveTo(14, -76); ctx.lineTo(26, -76); ctx.lineTo(22, -58); ctx.lineTo(15, -60); ctx.closePath(); ctx.fill();
-  // arms
-  ctx.strokeStyle = '#b25f28'; ctx.lineWidth = 7;
-  ctx.beginPath(); ctx.moveTo(-24, -66); ctx.quadraticCurveTo(-36, -52, -31, -38); ctx.stroke();
-  ctx.beginPath(); ctx.moveTo(24, -66); ctx.quadraticCurveTo(36, -52, 31, -38); ctx.stroke();
-  // head: glass dome with a sprout inside
-  ctx.fillStyle = 'rgba(190,230,255,0.30)';
-  ctx.beginPath(); ctx.arc(0, -104, 24, Math.PI, 0); ctx.closePath(); ctx.fill();
-  ctx.strokeStyle = '#dfeaf2'; ctx.lineWidth = 2.5;
-  ctx.beginPath(); ctx.arc(0, -104, 24, Math.PI, 0); ctx.stroke();
-  ctx.strokeStyle = '#57b368'; ctx.lineWidth = 3;
-  ctx.beginPath(); ctx.moveTo(0, -106); ctx.quadraticCurveTo(1, -116, 0, -122); ctx.stroke();
-  ctx.fillStyle = '#6fce7e';
-  ctx.beginPath(); ctx.ellipse(-6, -120, 7, 3.6, -0.6, 0, 7); ctx.fill();
-  ctx.beginPath(); ctx.ellipse(6, -122, 7, 3.6, 0.6, 0, 7); ctx.fill();
-  // face plate + eye
-  rr(ctx, -17, -102, 34, 20, 9, '#232c42');
-  const look = p.face >= 0 ? 3 : -3;
-  ctx.fillStyle = '#8ef2ff'; ellipse(ctx, look, -92, 5.5, 6.5, '#8ef2ff');
-  ctx.fillStyle = 'rgba(142,242,255,0.35)'; ellipse(ctx, look, -92, 10, 11, 'rgba(142,242,255,0.35)');
-  // antenna lamp (glows when carrying fireflies)
-  ctx.strokeStyle = '#8a93a6'; ctx.lineWidth = 3;
-  ctx.beginPath(); ctx.moveTo(16, -122); ctx.quadraticCurveTo(24, -132, 30, -130); ctx.stroke();
-  const glow = G.has('jar_fireflies');
-  ctx.fillStyle = glow ? '#ffe066' : '#ffd9a0';
-  ctx.beginPath(); ctx.arc(31, -130, 4.5, 0, 7); ctx.fill();
-  if (glow) { ctx.fillStyle = 'rgba(255,224,102,0.20)'; ctx.beginPath(); ctx.arc(31, -130, 13, 0, 7); ctx.fill(); }
-  ctx.restore();
-}
-
-function drawMoss(ctx, G) {
-  ctx.save(); ctx.translate(175, 548);
-  ellipse(ctx, 0, 6, 62, 10, 'rgba(0,0,0,0.30)');
-  // shell
-  const sh = lgrad(ctx, -52, -52, 52, 0, [[0, '#5d8a4a'], [1, '#3c6130']]);
-  ctx.fillStyle = sh;
-  ctx.beginPath(); ctx.arc(0, 0, 52, Math.PI, 0); ctx.closePath(); ctx.fill();
-  ctx.fillStyle = '#6fa055';
-  for (const [mx, my, mr] of [[-28, -30, 13], [4, -42, 15], [30, -24, 11], [-4, -16, 10]]) ellipse(ctx, mx, my, mr, mr * 0.6, '#6fa055');
-  ctx.fillStyle = '#87b96b';
-  for (const [mx, my] of [[-20, -44], [14, -52], [36, -34]]) { ctx.beginPath(); ctx.ellipse(mx, my, 5, 2.4, 0.4, 0, 7); ctx.fill(); }
-  // head
-  ellipse(ctx, 58, -12, 17, 12, '#7d9b6a');
-  ctx.fillStyle = '#1d2419'; ellipse(ctx, 63, -15, 2.6, 3.4, '#1d2419');
-  if (Math.sin(G.t * 0.7) > 0.96) { ctx.fillStyle = '#7d9b6a'; ellipse(ctx, 63, -15, 3.4, 3.6, '#7d9b6a'); }
-  ctx.strokeStyle = '#5c7350'; ctx.lineWidth = 3;
-  ctx.beginPath(); ctx.arc(66, -7, 5, 0.3, 1.7); ctx.stroke();
-  // feet
-  ctx.fillStyle = '#74945f'; ellipse(ctx, -34, 2, 13, 6, '#74945f'); ellipse(ctx, 30, 2, 13, 6, '#74945f');
-  ctx.restore();
-}
-
-function drawBloom(ctx, G, x, y, open) {
-  ctx.save(); ctx.translate(x, y);
-  // pedestal pot
-  const pot = lgrad(ctx, -46, 0, 46, 74, [[0, '#8a5a34'], [1, '#5f3c1f']]);
-  ctx.fillStyle = pot;
-  ctx.beginPath(); ctx.moveTo(-46, 6); ctx.lineTo(46, 6); ctx.lineTo(34, 74); ctx.lineTo(-34, 74); ctx.closePath(); ctx.fill();
-  rr(ctx, -52, -4, 104, 14, 6, '#a06a3a');
-  // stem + leaves
-  ctx.strokeStyle = '#3f7d3a'; ctx.lineWidth = 7; ctx.lineCap = 'round';
-  ctx.beginPath(); ctx.moveTo(0, 4); ctx.quadraticCurveTo(-8, -52, 0, -104); ctx.stroke();
-  ctx.fillStyle = '#4c9440';
-  ctx.beginPath(); ctx.ellipse(-24, -34, 24, 9, -0.5, 0, 7); ctx.fill();
-  ctx.beginPath(); ctx.ellipse(24, -58, 22, 8.5, 0.5, 0, 7); ctx.fill();
-  // flower head
-  ctx.translate(0, -118);
-  if (open > 0.02) {
-    ctx.fillStyle = `rgba(255,190,90,${0.20 * open})`;
-    ctx.beginPath(); ctx.arc(0, 0, 74 * open + 10, 0, 7); ctx.fill();
-  }
-  const petal = (ang, len, wid, col) => {
-    ctx.save(); ctx.rotate(ang);
-    ctx.fillStyle = col;
-    ctx.beginPath(); ctx.ellipse(len / 2 + 4, 0, len / 2, wid, 0, 0, 7); ctx.fill();
-    ctx.restore();
-  };
-  const spread = 0.25 + open * 0.95;
-  for (let i = 0; i < 7; i++) {
-    const a = -Math.PI / 2 + (i - 3) * 0.42 * spread - 0.2;
-    petal(a, 26 + open * 40, 10 + open * 6, i % 2 ? '#e56aa0' : '#f285b5');
-  }
-  for (let i = 0; i < 5; i++) {
-    const a = -Math.PI / 2 + (i - 2) * 0.5 * spread + 0.15;
-    petal(a, 18 + open * 28, 8 + open * 5, '#f7a8c4');
-  }
-  ellipse(ctx, 0, 0, 10 + open * 5, 9 + open * 4, '#ffd34d');
-  ctx.fillStyle = '#e8973c';
-  for (const [sx, sy] of [[-4, -3], [4, -2], [0, 4], [-3, 3]]) ellipse(ctx, sx, sy, 1.8, 1.8, '#e8973c');
-  ctx.restore();
-}
-
-// -------------------------------------------------------------------- scenes
-function greenhouse(ctx, G) {
-  const open = G.flags.domeOpen;
-  const sky = lgrad(ctx, 0, 0, 0, PLAY_H, open
-    ? [[0, '#7ec8f7'], [0.5, '#bfe6ff'], [1, '#fdf3d8']]
-    : [[0, '#5d7fb8'], [0.55, '#93aed6'], [1, '#e8d9b8']]);
-  ctx.fillStyle = sky; ctx.fillRect(0, 0, W, PLAY_H);
-  // sun + clouds
-  ctx.fillStyle = open ? 'rgba(255,236,160,0.95)' : 'rgba(255,240,200,0.55)';
-  ctx.beginPath(); ctx.arc(1010, 92, open ? 46 : 38, 0, 7); ctx.fill();
-  ctx.fillStyle = 'rgba(255,255,255,0.75)';
-  for (const [cx, cy, cs] of [[240, 84, 1], [760, 56, 0.7], [480, 120, 0.55]]) {
-    ellipse(ctx, cx, cy, 52 * cs, 15 * cs, 'rgba(255,255,255,0.75)');
-    ellipse(ctx, cx + 34 * cs, cy + 4 * cs, 38 * cs, 12 * cs, 'rgba(255,255,255,0.65)');
-  }
-  // distant hills through the glass
-  ctx.fillStyle = 'rgba(110,160,110,0.5)';
-  ctx.beginPath(); ctx.moveTo(0, 420); ctx.quadraticCurveTo(320, 330, 640, 405); ctx.quadraticCurveTo(960, 470, 1280, 390); ctx.lineTo(1280, PLAY_H); ctx.lineTo(0, PLAY_H); ctx.closePath(); ctx.fill();
-  // dome glass: two arcs (the halves slide apart when open) + radial ribs,
-  // drawn as sampled polylines so the stroke follows the curve exactly.
-  ctx.save();
-  ctx.strokeStyle = 'rgba(70,90,120,0.85)'; ctx.lineCap = 'round';
-  const slide = open ? 110 : 0;
-  const arcPath = (cx, r, a0, a1) => {
-    ctx.beginPath();
-    for (let i = 0; i <= 40; i++) {
-      const a = a0 + (a1 - a0) * (i / 40);
-      const px = cx + Math.cos(a) * r, py = 610 + Math.sin(a) * r;
-      i ? ctx.lineTo(px, py) : ctx.moveTo(px, py);
+  function drawPottedPlant(x, scale, hue) {
+    context.save();
+    context.translate(x, FIELD.groundY);
+    context.scale(scale, scale);
+    context.fillStyle = '#b0613a';
+    context.beginPath();
+    context.moveTo(-22, -34);
+    context.lineTo(22, -34);
+    context.lineTo(16, 0);
+    context.lineTo(-16, 0);
+    context.closePath();
+    context.fill();
+    context.strokeStyle = hue;
+    context.lineWidth = 5;
+    context.lineCap = 'round';
+    for (const [dx, dy, bend] of [[-14, -30, -18], [0, -44, 4], [14, -32, 20]]) {
+      context.beginPath();
+      context.moveTo(0, -34);
+      context.quadraticCurveTo(bend, -34 + dy / 2, dx, -34 + dy);
+      context.stroke();
     }
-    ctx.stroke();
-  };
-  ctx.lineWidth = 9;
-  for (const sgn of [-1, 1]) {
-    arcPath(640 + sgn * slide, 560, Math.PI * 1.18, Math.PI * 1.82);
-    arcPath(640 + sgn * slide, 430, Math.PI * 1.15, Math.PI * 1.85);
+    context.restore();
   }
-  ctx.lineWidth = 6;
-  for (let i = 0; i <= 6; i++) {
-    const a = Math.PI * (1.12 + i * 0.126);
-    ctx.beginPath();
-    ctx.moveTo(640 + Math.cos(a) * 428, 610 + Math.sin(a) * 428);
-    ctx.lineTo(640 + Math.cos(a) * 560, 610 + Math.sin(a) * 560);
-    ctx.stroke();
-  }
-  ctx.restore();
-  if (open) { // sunbeam
-    const beam = lgrad(ctx, 0, 60, 0, 520, [[0, 'rgba(255,240,170,0.40)'], [1, 'rgba(255,240,170,0.02)']]);
-    ctx.fillStyle = beam;
-    ctx.beginPath(); ctx.moveTo(560, 40); ctx.lineTo(760, 40); ctx.lineTo(830, 520); ctx.lineTo(500, 520); ctx.closePath(); ctx.fill();
-  }
-  // floor
-  ctx.fillStyle = lgrad(ctx, 0, 470, 0, PLAY_H, [[0, '#8a6a44'], [1, '#6d5133']]);
-  ctx.fillRect(0, 470, W, PLAY_H - 470);
-  ctx.strokeStyle = 'rgba(0,0,0,0.16)'; ctx.lineWidth = 3;
-  for (let i = 0; i < 6; i++) { ctx.beginPath(); ctx.moveTo(0, 488 + i * 16); ctx.lineTo(W, 488 + i * 16); ctx.stroke(); }
-  // hanging vines
-  ctx.strokeStyle = '#3f7d3a'; ctx.lineWidth = 4;
-  for (const [vx, vl] of [[150, 120], [420, 84], [880, 104], [1130, 76]]) {
-    ctx.beginPath(); ctx.moveTo(vx, 96); ctx.quadraticCurveTo(vx + 12, 96 + vl / 2, vx, 96 + vl); ctx.stroke();
-    ctx.fillStyle = '#57a047';
-    for (let k = 1; k <= 3; k++) ellipse(ctx, vx + (k % 2 ? 8 : -8), 96 + (vl * k) / 3.4, 9, 4.6, '#57a047');
-  }
-  // background plants
-  plantSilhouette(ctx, 90, 478, 1.15, '#476b3d', 1);
-  plantSilhouette(ctx, 1180, 482, 1.3, '#3f6337', -1);
-  plantSilhouette(ctx, 520, 476, 0.8, '#527a45', 1);
-  // shelf with the jar
-  rr(ctx, 300, 300, 150, 12, 4, '#7a5636');
-  rr(ctx, 312, 312, 10, 44, 3, '#654628'); rr(ctx, 428, 312, 10, 44, 3, '#654628');
-  ellipse(ctx, 505, 292, 26, 20, '#b5526a'); // spare pot plant
-  plantSilhouette(ctx, 505, 292, 0.55, '#4c7a40', 1);
-  if (!G.flags.jarTaken) drawItemIcon(ctx, 'jar_empty', 330, 256, 46);
-  // bench with the watering can
-  rr(ctx, 150, 452, 210, 14, 4, '#7a5636');
-  rr(ctx, 162, 466, 12, 34, 3, '#654628'); rr(ctx, 336, 466, 12, 34, 3, '#654628');
-  if (!G.flags.canTaken) drawItemIcon(ctx, 'can_empty', 192, 398, 52);
-  // fireflies cluster near the hanging plants
-  for (const f of G.motes) {
-    const fx = 430 + f.x * 220 + Math.sin(G.t * 0.9 + f.p) * 14;
-    const fy = 190 + f.y * 110 + Math.cos(G.t * 0.7 + f.p) * 10;
-    ctx.fillStyle = 'rgba(255,224,102,0.28)'; ctx.beginPath(); ctx.arc(fx, fy, 8, 0, 7); ctx.fill();
-    ctx.fillStyle = '#ffe066'; ctx.beginPath(); ctx.arc(fx, fy, 2.6, 0, 7); ctx.fill();
-  }
-  // the Heart Bloom on its pedestal
-  ellipse(ctx, 640, 512, 90, 14, 'rgba(0,0,0,0.22)');
-  drawBloom(ctx, G, 640, 428, G.bloomOpen);
-  rr(ctx, 566, 500, 148, 12, 5, '#5d7a52');
-  // pump (right side)
-  ctx.save(); ctx.translate(985, 500);
-  ellipse(ctx, 0, 6, 74, 10, 'rgba(0,0,0,0.25)');
-  rr(ctx, -16, -96, 32, 96, 8, '#4d6b8a');
-  rr(ctx, -26, -108, 52, 16, 6, '#3c546e');
-  ctx.fillStyle = '#6f96bd'; ctx.beginPath(); ctx.moveTo(14, -70); ctx.quadraticCurveTo(58, -64, 62, -30); ctx.lineTo(48, -26); ctx.quadraticCurveTo(44, -52, 12, -54); ctx.closePath(); ctx.fill();
-  if (G.flags.pumpFixed) { // the crank, fitted
-    ctx.save(); ctx.translate(-30, -84); ctx.rotate(Math.sin(G.t * 1.2) * 0.06);
-    ctx.strokeStyle = '#d9a441'; ctx.lineWidth = 7; ctx.lineCap = 'round';
-    ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(-26, 0); ctx.lineTo(-26, -20); ctx.stroke();
-    ctx.fillStyle = '#8a5a2b'; ctx.beginPath(); ctx.arc(-26, -22, 5.5, 0, 7); ctx.fill();
-    ctx.restore();
-    if (G.flags.canFull || G.flags.watered) { ctx.fillStyle = 'rgba(140,200,255,0.75)'; ctx.fillRect(52, -28, 7, 26); }
-  } else {
-    ctx.fillStyle = '#2e4257'; ctx.beginPath(); ctx.arc(-30, -84, 8, 0, 7); ctx.fill();
-    ctx.fillStyle = '#89a7c4'; ctx.beginPath(); ctx.arc(-30, -84, 3.4, 0, 7); ctx.fill();
-  }
-  ctx.restore();
-  // ladder to the canopy (left)
-  ctx.strokeStyle = '#8a6a44'; ctx.lineWidth = 8; ctx.lineCap = 'round';
-  ctx.beginPath(); ctx.moveTo(76, 470); ctx.lineTo(96, 190); ctx.moveTo(128, 470); ctx.lineTo(144, 190); ctx.stroke();
-  ctx.lineWidth = 6;
-  for (let i = 0; i < 6; i++) { const y0 = 440 - i * 42; ctx.beginPath(); ctx.moveTo(80 + (440 - y0) * 0.075, y0); ctx.lineTo(132 + (440 - y0) * 0.06, y0); ctx.stroke(); }
-  rr(ctx, 52, 150, 150, 34, 8, 'rgba(40,52,38,0.85)');
-  // door to the shed (right edge)
-  rr(ctx, 1186, 268, 94, 232, 8, '#6d4c2c');
-  rr(ctx, 1198, 282, 70, 120, 6, '#7d5a36');
-  ctx.fillStyle = '#f2c14e'; ctx.beginPath(); ctx.arc(1258, 396, 5, 0, 7); ctx.fill();
-  drawMoss(ctx, G);
-}
 
-function shed(ctx, G) {
-  const lit = G.has('jar_fireflies');
-  ctx.fillStyle = lgrad(ctx, 0, 0, 0, PLAY_H, [[0, '#4a3826'], [1, '#332619']]);
-  ctx.fillRect(0, 0, W, PLAY_H);
-  ctx.strokeStyle = 'rgba(0,0,0,0.25)'; ctx.lineWidth = 4;
-  for (let i = 0; i < 9; i++) { ctx.beginPath(); ctx.moveTo(i * 160, 0); ctx.lineTo(i * 160, 470); ctx.stroke(); }
-  ctx.fillStyle = '#2c2013'; ctx.fillRect(0, 470, W, PLAY_H - 470);
-  ctx.strokeStyle = 'rgba(0,0,0,0.3)';
-  for (let i = 0; i < 5; i++) { ctx.beginPath(); ctx.moveTo(0, 486 + i * 20); ctx.lineTo(W, 486 + i * 20); ctx.stroke(); }
-  // window with dawn light
-  rr(ctx, 980, 90, 170, 150, 8, '#1d2c46');
-  ctx.fillStyle = lgrad(ctx, 980, 90, 980, 240, [[0, '#8fb6e8'], [1, '#d9c9a0']]);
-  ctx.fillRect(988, 98, 154, 134);
-  ctx.strokeStyle = '#54402a'; ctx.lineWidth = 8;
-  ctx.strokeRect(984, 94, 162, 142);
-  ctx.beginPath(); ctx.moveTo(1065, 94); ctx.lineTo(1065, 236); ctx.moveTo(984, 165); ctx.lineTo(1146, 165); ctx.stroke();
-  // workbench + crank
-  rr(ctx, 430, 420, 330, 16, 4, '#7a5636');
-  rr(ctx, 446, 436, 14, 60, 3, '#5d3f24'); rr(ctx, 730, 436, 14, 60, 3, '#5d3f24');
-  rr(ctx, 470, 356, 90, 64, 6, '#5d7a8a'); // toolbox
-  rr(ctx, 640, 372, 70, 48, 6, '#8a5a34'); // small box
-  if (!G.flags.crankTaken) drawItemIcon(ctx, 'crank', 566, 344, 58);
-  // poster (a clue, pinned crooked)
-  ctx.save(); ctx.translate(325, 275); ctx.rotate(-0.05);
-  rr(ctx, -112, -74, 224, 148, 4, '#e8dcc0');
-  ctx.fillStyle = '#c2452d'; ctx.beginPath(); ctx.arc(0, -66, 5, 0, 7); ctx.fill();
-  ctx.fillStyle = '#7a4a21'; ctx.font = 'bold 16.5px Georgia, serif'; ctx.textAlign = 'center';
-  ctx.fillText('THE KEEPER’S NOTES', 0, -38);
-  ctx.font = '13px Georgia, serif'; ctx.fillStyle = '#5a4632';
-  ctx.fillText('1. A pump needs its crank.', 0, -10);
-  ctx.fillText('2. Bees trade sweet for shiny.', 0, 12);
-  ctx.fillText('3. The Bloom drinks first,', 0, 34);
-  ctx.fillText('then basks. Either order works.', 0, 54);
-  ctx.restore();
-  // crate with honeycomb
-  rr(ctx, 852, 436, 150, 74, 5, '#7a5636');
-  ctx.strokeStyle = '#5d3f24'; ctx.lineWidth = 5;
-  ctx.strokeRect(858, 442, 138, 62);
-  ctx.beginPath(); ctx.moveTo(858, 473); ctx.lineTo(996, 473); ctx.stroke();
-  if (!G.flags.honeyTaken) drawItemIcon(ctx, 'honeycomb', 898, 372, 58);
-  // watering tools silhouettes
-  plantSilhouette(ctx, 150, 480, 1.0, '#241a10', 1);
-  // exit door (left)
-  rr(ctx, 34, 268, 96, 232, 8, '#54402a');
-  ctx.fillStyle = '#d9b36a'; ctx.beginPath(); ctx.arc(112, 396, 5, 0, 7); ctx.fill();
-  if (!lit) {
-    ctx.fillStyle = 'rgba(5,6,14,0.88)'; ctx.fillRect(0, 0, W, PLAY_H);
-    ctx.fillStyle = rgrad(ctx, 1065, 165, 10, 330, [[0, 'rgba(140,170,220,0.20)'], [1, 'rgba(140,170,220,0)']]);
-    ctx.fillRect(700, 0, W - 700, PLAY_H);
-    ctx.fillStyle = 'rgba(220,230,255,0.5)';
-    ctx.font = 'italic 20px Georgia, serif'; ctx.textAlign = 'center';
-  } else {
-    const glow = rgrad(ctx, G.pim.x, G.pim.y - 90, 20, 340, [[0, 'rgba(255,224,102,0.20)'], [1, 'rgba(255,224,102,0)']]);
-    ctx.fillStyle = glow; ctx.fillRect(0, 0, W, PLAY_H);
+  /** Pim, the robot gardener: copper body, glass head with a sprout, little legs. */
+  function drawPim(state, time) {
+    const pim = state.pim;
+    const bob = pim.walking ? Math.sin(time * 14) * 3 : Math.sin(time * 2) * 1;
+    const x = pim.x;
+    const ground = FIELD.groundY;
+    context.save();
+    context.translate(x, ground + bob);
+    // Shadow.
+    context.fillStyle = 'rgba(0,0,0,0.35)';
+    ellipse(context, 0, -bob + 2, 34, 7);
+    context.fill();
+    // Legs.
+    context.fillStyle = '#7a5a34';
+    context.fillRect(-16, -26, 10, 26);
+    context.fillRect(6, -26, 10, 26);
+    // Body: copper, rounded, with a brass belly dial.
+    context.fillStyle = '#c07a3e';
+    roundRect(context, -26, -78, 52, 56, 10);
+    context.fill();
+    context.fillStyle = '#8a5a2a';
+    context.fillRect(-26, -78, 52, 6);
+    context.fillStyle = PALETTE.gold;
+    ellipse(context, 0, -52, 9, 9);
+    context.fill();
+    context.fillStyle = '#3a2c1e';
+    ellipse(context, 0, -52, 4, 4);
+    context.fill();
+    // Arms.
+    context.strokeStyle = '#a86a35';
+    context.lineWidth = 8;
+    context.lineCap = 'round';
+    context.beginPath();
+    context.moveTo(-24, -66);
+    context.lineTo(-38, -48 + (pim.walking ? Math.sin(time * 14) * 5 : 0));
+    context.stroke();
+    context.beginPath();
+    context.moveTo(24, -66);
+    context.lineTo(38, -48 - (pim.walking ? Math.sin(time * 14) * 5 : 0));
+    context.stroke();
+    // Glass head with the sprout inside.
+    context.fillStyle = 'rgba(190, 235, 210, 0.85)';
+    ellipse(context, 0, -96, 24, 24);
+    context.fill();
+    context.strokeStyle = '#dfe9dc';
+    context.lineWidth = 3;
+    ellipse(context, 0, -96, 24, 24);
+    context.stroke();
+    // Sprout: two leaves and a stem.
+    context.strokeStyle = PALETTE.leafDark;
+    context.lineWidth = 3;
+    context.beginPath();
+    context.moveTo(0, -84);
+    context.quadraticCurveTo(2, -96, 0, -106);
+    context.stroke();
+    context.fillStyle = PALETTE.leaf;
+    ellipse(context, -8, -104, 8, 4);
+    context.fill();
+    ellipse(context, 8, -108, 8, 4);
+    context.fill();
+    // Eyes, looking in the walking direction.
+    context.fillStyle = '#1d2b1f';
+    ellipse(context, -8 + pim.facing * 2, -98, 3.5, 5);
+    context.fill();
+    ellipse(context, 8 + pim.facing * 2, -98, 3.5, 5);
+    context.fill();
+    context.restore();
   }
-}
-function canopy(ctx, G) {
-  const sky = lgrad(ctx, 0, 0, 0, PLAY_H, [[0, '#6db3ec'], [0.6, '#bfe0f7'], [1, '#ffeec9']]);
-  ctx.fillStyle = sky; ctx.fillRect(0, 0, W, PLAY_H);
-  ctx.fillStyle = 'rgba(255,238,170,0.95)'; ctx.beginPath(); ctx.arc(180, 96, 44, 0, 7); ctx.fill();
-  ctx.fillStyle = 'rgba(255,255,255,0.85)';
-  for (const [cx, cy, cs] of [[420, 80, 1], [900, 60, 0.8], [1150, 130, 0.6]]) {
-    ellipse(ctx, cx, cy, 56 * cs, 16 * cs, 'rgba(255,255,255,0.85)');
-    ellipse(ctx, cx + 38 * cs, cy + 5 * cs, 40 * cs, 12 * cs, 'rgba(255,255,255,0.7)');
-  }
-  // far treetops
-  ctx.fillStyle = '#5d8a4e';
-  for (const [tx, tr] of [[80, 90], [300, 70], [1080, 96], [1240, 74], [620, 56]]) ellipse(ctx, tx, 520, tr, tr * 0.62, '#5d8a4e');
-  ctx.fillStyle = '#6fa055';
-  for (const [tx, tr] of [[180, 60], [990, 66], [480, 44]]) ellipse(ctx, tx, 528, tr, tr * 0.6, '#6fa055');
-  // the glass dome below the platform
-  ctx.strokeStyle = 'rgba(70,90,120,0.9)'; ctx.lineWidth = 9;
-  ctx.beginPath(); ctx.arc(640, 700, 330, Math.PI * 1.15, Math.PI * 1.85); ctx.stroke();
-  ctx.fillStyle = 'rgba(190,225,255,0.35)';
-  ctx.beginPath(); ctx.arc(640, 700, 330, Math.PI * 1.15, Math.PI * 1.85); ctx.closePath(); ctx.fill();
-  // wooden platform
-  ctx.fillStyle = lgrad(ctx, 0, 486, 0, PLAY_H, [[0, '#96703f'], [1, '#77572e']]);
-  ctx.fillRect(0, 486, W, PLAY_H - 486);
-  ctx.strokeStyle = 'rgba(0,0,0,0.18)'; ctx.lineWidth = 3;
-  for (let i = 0; i < 8; i++) { ctx.beginPath(); ctx.moveTo(i * 170, 486); ctx.lineTo(i * 170 - 20, PLAY_H); ctx.stroke(); }
-  ctx.strokeStyle = '#6d4c2c'; ctx.lineWidth = 7;
-  ctx.beginPath(); ctx.moveTo(0, 452); ctx.lineTo(W, 452); ctx.stroke();
-  for (let i = 0; i < 7; i++) { ctx.beginPath(); ctx.moveTo(60 + i * 200, 452); ctx.lineTo(60 + i * 200, 492); ctx.stroke(); }
-  // big branch with the hive
-  ctx.strokeStyle = '#5d4026'; ctx.lineWidth = 20; ctx.lineCap = 'round';
-  ctx.beginPath(); ctx.moveTo(700, 66); ctx.quadraticCurveTo(880, 96, 1060, 60); ctx.stroke();
-  ctx.fillStyle = '#57a047';
-  for (const [lx, ly] of [[760, 52], [960, 66], [1040, 44]]) { ellipse(ctx, lx, ly, 26, 10, '#57a047'); ellipse(ctx, lx + 16, ly + 6, 18, 8, '#4c9440'); }
-  // hive
-  ctx.save(); ctx.translate(888, 210);
-  for (let i = 0; i < 5; i++) {
-    const wdt = 52 - Math.abs(i - 2) * 9;
-    rr(ctx, -wdt, -58 + i * 26, wdt * 2, 22, 10, i % 2 ? '#d99b2f' : '#e8ac3d');
-  }
-  ctx.fillStyle = '#7a4a12'; ellipse(ctx, 0, 52, 13, 7, '#7a4a12');
-  ctx.restore();
-  // bees (they swarm the honeycomb once fed)
-  const fed = G.flags.beesFed;
-  for (const b of G.bees) {
-    const cx = fed ? 1085 : 888, cy = fed ? 400 : 215;
-    const bx = cx + Math.cos(G.t * (1.4 + b.s) + b.p) * (fed ? 42 : 88);
-    const by = cy + Math.sin(G.t * (2.1 + b.s) + b.p * 2) * (fed ? 20 : 52);
-    ctx.fillStyle = '#f7c948'; ellipse(ctx, bx, by, 7, 5, '#f7c948');
-    ctx.fillStyle = '#2c2c2c'; ctx.fillRect(bx - 1.6, by - 5, 3.2, 10);
-    ctx.fillStyle = 'rgba(255,255,255,0.65)'; ellipse(ctx, bx, by - 6, 5, 2.6, 'rgba(255,255,255,0.65)');
-  }
-  if (fed) drawItemIcon(ctx, 'honeycomb', 1061, 404, 48); // the comb, left on the rail for the bees
-  if (fed && !G.flags.keyTaken) drawItemIcon(ctx, 'key', 864, 308, 50);
-  // dome winch + lock (left)
-  ctx.save(); ctx.translate(352, 430);
-  rr(ctx, -46, -120, 92, 120, 8, '#54687e');
-  ctx.fillStyle = '#71879e'; ctx.beginPath(); ctx.arc(0, -78, 34, 0, 7); ctx.fill();
-  ctx.strokeStyle = '#39485c'; ctx.lineWidth = 6;
-  for (let i = 0; i < 4; i++) { const a = i * Math.PI / 2 + 0.4; ctx.beginPath(); ctx.moveTo(0, -78); ctx.lineTo(Math.cos(a) * 30, -78 + Math.sin(a) * 30); ctx.stroke(); }
-  if (G.flags.domeOpen) {
-    ctx.fillStyle = '#57d977'; ellipse(ctx, 0, -24, 9, 9, '#57d977');
-  } else {
-    rr(ctx, -13, -38, 26, 30, 5, '#c9a227');
-    ctx.strokeStyle = '#c9a227'; ctx.lineWidth = 5;
-    ctx.beginPath(); ctx.arc(0, -38, 10, Math.PI, 0); ctx.stroke();
-  }
-  ctx.restore();
-  // telescope (flavour + hint)
-  ctx.save(); ctx.translate(150, 470);
-  ctx.strokeStyle = '#39485c'; ctx.lineWidth = 6; ctx.lineCap = 'round';
-  ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(-14, -44); ctx.moveTo(0, 0); ctx.lineTo(16, -44); ctx.stroke();
-  ctx.save(); ctx.translate(2, -58); ctx.rotate(-0.5);
-  const tb = lgrad(ctx, -46, -10, 46, 10, [[0, '#7d5a34'], [1, '#a3763f']]);
-  rr(ctx, -48, -10, 96, 20, 9, tb);
-  ctx.fillStyle = '#9fd8ef'; ellipse(ctx, -46, 0, 5, 7, '#9fd8ef');
-  ctx.restore(); ctx.restore();
-  // way down (right)
-  rr(ctx, 1150, 420, 104, 66, 8, 'rgba(40,52,38,0.85)');
-  ctx.fillStyle = '#ffe9b0'; ctx.font = '26px Georgia, serif'; ctx.textAlign = 'center';
-  ctx.fillText('↓', 1202, 464);
-}
 
-// ------------------------------------------------------------------ the frame
-export function drawScene(ctx, G) {
-  ctx.clearRect(0, 0, W, H);
-  if (G.scene === 'greenhouse') greenhouse(ctx, G);
-  else if (G.scene === 'shed') shed(ctx, G);
-  else canopy(ctx, G);
-  // sparkles from recent actions
-  for (const s of G.sparkles) {
-    const a = Math.max(0, 1 - s.age / 0.9);
-    ctx.fillStyle = `rgba(255,230,140,${a})`;
-    const r = 3 + s.age * 16;
-    ctx.beginPath(); ctx.arc(s.x, s.y, r * 0.32, 0, 7); ctx.fill();
-    ctx.fillRect(s.x - r, s.y - 1.4, r * 2, 2.8);
-    ctx.fillRect(s.x - 1.4, s.y - r, 2.8, r * 2);
+  /** Moss, the tortoise: a mossy dome shell, a wise old head, four stubby legs. */
+  function drawMoss(time) {
+    const x = 955;
+    const ground = FIELD.groundY;
+    context.save();
+    context.translate(x, ground);
+    context.fillStyle = 'rgba(0,0,0,0.3)';
+    ellipse(context, 0, 2, 62, 8);
+    context.fill();
+    // Legs.
+    context.fillStyle = '#6b7a4a';
+    for (const dx of [-42, -16, 16, 42]) {
+      context.fillRect(dx - 7, -18, 14, 18);
+    }
+    // Shell: a mossy dome with darker plates.
+    context.fillStyle = '#5d7a3a';
+    context.beginPath();
+    context.moveTo(-58, 0);
+    context.quadraticCurveTo(-58, -58, 0, -58);
+    context.quadraticCurveTo(58, -58, 58, 0);
+    context.closePath();
+    context.fill();
+    context.fillStyle = '#47602c';
+    for (const dx of [-34, 0, 34]) {
+      ellipse(context, dx, -34, 12, 16);
+      context.fill();
+    }
+    context.fillStyle = PALETTE.leaf;
+    ellipse(context, -20, -56, 14, 6);
+    context.fill();
+    ellipse(context, 18, -58, 12, 5);
+    context.fill();
+    // Head, bobbing slowly as he talks.
+    const nod = Math.sin(time * 1.2) * 2;
+    context.fillStyle = '#7d8f56';
+    ellipse(context, 66, -34 + nod, 16, 13);
+    context.fill();
+    context.fillStyle = '#1d2b1f';
+    ellipse(context, 72, -38 + nod, 3, 4);
+    context.fill();
+    // A tiny pair of spectacles, because he is 61 dawns old.
+    context.strokeStyle = PALETTE.brass;
+    context.lineWidth = 2;
+    context.beginPath();
+    context.arc(72, -38 + nod, 6, 0, TAU);
+    context.stroke();
+    context.restore();
   }
-  drawPim(ctx, G);
-  // hotspot hover glow
-  if (G.hover && !G.dialogue) {
-    const h = G.hover;
-    ctx.strokeStyle = 'rgba(255,240,180,0.85)'; ctx.lineWidth = 2.5;
-    ctx.beginPath(); ctx.roundRect(h.x - 4, h.y - 4, h.w + 8, h.h + 8, 10); ctx.stroke();
-    ctx.fillStyle = 'rgba(255,240,180,0.10)';
-    ctx.beginPath(); ctx.roundRect(h.x - 4, h.y - 4, h.w + 8, h.h + 8, 10); ctx.fill();
-  }
-  panel(ctx, G);
-  if (G.title) titleScreen(ctx, G);
-  if (G.ended) endScreen(ctx, G);
-}
 
-function panel(ctx, G) {
-  ctx.fillStyle = '#141a2c'; ctx.fillRect(0, PLAY_H, W, H - PLAY_H);
-  ctx.fillStyle = '#232c47'; ctx.fillRect(0, PLAY_H, W, 3);
-  // verb / hover line
-  ctx.font = '600 19px system-ui, sans-serif'; ctx.textAlign = 'center';
-  ctx.fillStyle = '#ffe9a8';
-  const verb = G.verbText();
-  if (verb) {
-    ctx.fillStyle = 'rgba(10,13,24,0.55)';
-    const wdt = ctx.measureText(verb).width + 34;
-    ctx.beginPath(); ctx.roundRect(W / 2 - wdt / 2, 14, wdt, 34, 17); ctx.fill();
-    ctx.fillStyle = '#ffe9a8'; ctx.fillText(verb, W / 2, 38);
+  /** The Heart Bloom: a tall stem with a bud that opens once watered, glowing once it is sunny. */
+  function drawBloom(state, time) {
+    const flags = state.flags;
+    const x = 640;
+    const ground = FIELD.groundY;
+    const open = flags.bloomWatered;
+    const sunny = flags.domeOpen;
+    context.save();
+    context.translate(x, ground);
+    if (sunny) {
+      const glow = context.createRadialGradient(0, -220, 10, 0, -220, 220);
+      glow.addColorStop(0, 'rgba(255, 220, 120, 0.55)');
+      glow.addColorStop(1, 'rgba(255, 220, 120, 0)');
+      context.fillStyle = glow;
+      context.fillRect(-220, -440, 440, 440);
+    }
+    // Leaves on the stem.
+    context.strokeStyle = PALETTE.leafDark;
+    context.lineWidth = 8;
+    context.lineCap = 'round';
+    context.beginPath();
+    context.moveTo(0, 0);
+    context.quadraticCurveTo(10, -140, 0, -250);
+    context.stroke();
+    context.fillStyle = PALETTE.leaf;
+    ellipse(context, -34, -120, 30, 12);
+    context.fill();
+    ellipse(context, 34, -170, 30, 12);
+    context.fill();
+    // Petals.
+    const petalCount = 6;
+    const spread = open ? 1 : 0.25;
+    for (let index = 0; index < petalCount; index += 1) {
+      const angle = -Math.PI / 2 + (index - (petalCount - 1) / 2) * 0.42 * spread;
+      const length = open ? 74 : 52;
+      const px = Math.cos(angle) * length;
+      const py = -250 + Math.sin(angle) * length;
+      context.fillStyle = open ? PALETTE.petalOpen : PALETTE.petal;
+      context.beginPath();
+      context.ellipse(px / 2, -250 + py / 2, 20, length / 2, angle + Math.PI / 2, 0, TAU);
+      context.fill();
+    }
+    // Heart of the flower.
+    context.fillStyle = PALETTE.gold;
+    ellipse(context, 0, -250, open ? 20 : 13, open ? 20 : 13);
+    context.fill();
+    context.fillStyle = '#fff3c4';
+    ellipse(context, 0, -250, open ? 10 : 6, open ? 10 : 6);
+    context.fill();
+    if (open && !sunny) {
+      text('~ thirsty no more ~', 0, -330, 20, PALETTE.muted, 'center', true);
+    }
+    context.restore();
   }
-  // dialogue box
-  const d = G.dialogue;
-  if (d) {
-    if (d.who) { ctx.font = '700 16px system-ui, sans-serif'; ctx.textAlign = 'left'; ctx.fillStyle = '#8ef2ff'; ctx.fillText(d.who, 34, PLAY_H + 34); }
-    ctx.font = '20px Georgia, serif'; ctx.fillStyle = '#f2ecd9'; ctx.textAlign = 'left';
-    wrapText(ctx, d.text, 34, PLAY_H + (d.who ? 64 : 44), 800, 27);
-    ctx.font = '13px system-ui, sans-serif'; ctx.fillStyle = '#8a93a6';
-    ctx.fillText('click to continue ▸', 34, H - 14);
-  } else {
-    ctx.font = 'italic 17px Georgia, serif'; ctx.fillStyle = '#7787a3'; ctx.textAlign = 'left';
-    ctx.fillText(G.hintLine(), 34, PLAY_H + 40);
-  }
-  // inventory strip
-  ctx.font = '600 12.5px system-ui, sans-serif'; ctx.fillStyle = '#8a93a6'; ctx.textAlign = 'left';
-  ctx.fillText('INVENTORY', 872, PLAY_H + 22);
-  G.inventory.forEach((id, i) => {
-    const x = 872 + i * 66, y = PLAY_H + 32;
-    const sel = G.selected === id;
-    rr(ctx, x, y, 58, 58, 10, sel ? '#3a4a75' : '#1d2438');
-    ctx.strokeStyle = sel ? '#ffe066' : '#39466a'; ctx.lineWidth = sel ? 3 : 1.5;
-    ctx.beginPath(); ctx.roundRect(x, y, 58, 58, 10); ctx.stroke();
-    drawItemIcon(ctx, id, x + 29, y + 29, 48);
-  });
-  if (G.inventory.length === 0) {
-    ctx.font = 'italic 14px Georgia, serif'; ctx.fillStyle = '#5d6a86';
-    ctx.fillText('(empty — click things to pick them up)', 872, PLAY_H + 62);
-  }
-  // scene name + progress
-  ctx.font = '600 13px system-ui, sans-serif'; ctx.fillStyle = '#66738f'; ctx.textAlign = 'right';
-  ctx.fillText(G.sceneName().toUpperCase(), W - 18, H - 12);
-}
 
-function wrapText(ctx, text, x, y, maxW, lh) {
-  const words = text.split(' ');
-  let line = '', yy = y;
-  for (const w of words) {
-    const t = line ? line + ' ' + w : w;
-    if (ctx.measureText(t).width > maxW && line) { ctx.fillText(line, x, yy); line = w; yy += lh; }
-    else line = t;
+  /** The water pump with its crank socket, and a drip when it works. */
+  function drawPump(state, time) {
+    const x = 1105;
+    const ground = FIELD.groundY;
+    context.save();
+    context.translate(x, ground);
+    context.fillStyle = '#5a6b7a';
+    roundRect(context, -34, -190, 68, 190, 8);
+    context.fill();
+    context.fillStyle = '#42505e';
+    context.fillRect(-34, -190, 68, 14);
+    // Spout.
+    context.fillStyle = '#5a6b7a';
+    context.fillRect(-58, -150, 30, 16);
+    // Crank socket: empty hole, or the brass crank turning.
+    if (state.flags.crankInstalled) {
+      context.strokeStyle = PALETTE.brass;
+      context.lineWidth = 7;
+      context.beginPath();
+      context.moveTo(0, -120);
+      context.lineTo(Math.cos(time * 2) * 26, -120 + Math.sin(time * 2) * 26);
+      context.stroke();
+      context.fillStyle = PALETTE.brass;
+      ellipse(context, 0, -120, 9, 9);
+      context.fill();
+      // A drip from the spout.
+      const dropY = -134 + ((time * 60) % 40);
+      context.fillStyle = '#9fd8ff';
+      ellipse(context, -52, dropY, 4, 6);
+      context.fill();
+    } else {
+      context.fillStyle = '#20262e';
+      ellipse(context, 0, -120, 11, 11);
+      context.fill();
+    }
+    context.restore();
   }
-  if (line) ctx.fillText(line, x, yy);
-}
 
-function titleScreen(ctx, G) {
-  ctx.fillStyle = 'rgba(8,10,20,0.45)'; ctx.fillRect(0, 0, W, PLAY_H);
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#fdf6dd';
-  ctx.font = '700 54px Georgia, serif';
-  ctx.fillText('The Clockwork Conservatory', W / 2, 218);
-  ctx.font = 'italic 21px Georgia, serif'; ctx.fillStyle = '#cfe3b8';
-  ctx.fillText('A tiny point & click adventure in one dawn', W / 2, 258);
-  ctx.font = '19px Georgia, serif'; ctx.fillStyle = '#e8e2cc';
-  ctx.fillText('Pim, the little robot gardener, wakes before sunrise.', W / 2, 316);
-  ctx.fillText('The Heart Bloom must drink and bask before the light arrives — or the garden sleeps forever.', W / 2, 344);
-  ctx.font = '600 20px system-ui, sans-serif'; ctx.fillStyle = '#ffe066';
-  ctx.fillText('— click anywhere to begin —', W / 2, 404);
-}
+  // ---------- scenes ----------
 
-function endScreen(ctx, G) {
-  ctx.fillStyle = 'rgba(10,12,24,0.52)'; ctx.fillRect(0, 0, W, PLAY_H);
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#fff3c4'; ctx.font = '700 46px Georgia, serif';
-  ctx.fillText('The Heart Bloom Wakes', W / 2, 208);
-  ctx.font = 'italic 20px Georgia, serif'; ctx.fillStyle = '#dcebc9';
-  ctx.fillText('Sunlight pours in, the pump hums, and somewhere below, Moss smiles in his sleep.', W / 2, 248);
-  ctx.font = '19px system-ui, sans-serif'; ctx.fillStyle = '#e8e2cc';
-  ctx.fillText(`Solved in ${G.stats.clicks} clicks · ${Math.max(1, Math.round(G.stats.seconds))} seconds · every puzzle complete`, W / 2, 300);
-  ctx.font = '700 30px Georgia, serif'; ctx.fillStyle = '#ffe066';
-  ctx.fillText('THE END', W / 2, 356);
-  rr(ctx, W / 2 - 92, 386, 184, 46, 12, '#2c3a5e');
-  ctx.strokeStyle = '#ffe066'; ctx.lineWidth = 2; ctx.beginPath(); ctx.roundRect(W / 2 - 92, 386, 184, 46, 12); ctx.stroke();
-  ctx.font = '600 18px system-ui, sans-serif'; ctx.fillStyle = '#ffe9a8';
-  ctx.fillText('Play again', W / 2, 416);
+  function drawGreenhouse(state, time) {
+    // Dawn sky through the glass dome, brightening as the hour runs out.
+    const sky = context.createLinearGradient(0, 0, 0, 420);
+    sky.addColorStop(0, PALETTE.skyDawn);
+    sky.addColorStop(1, PALETTE.skyNight);
+    context.fillStyle = sky;
+    context.fillRect(0, 0, FIELD.width, 420);
+    // Sun, low and rising: fixed height, so a screenshot with the same seed paints the same sky.
+    const sunY = 150;
+    context.fillStyle = '#ffe9a8';
+    ellipse(context, 1080, sunY, 46, 46);
+    context.fill();
+    context.fillStyle = 'rgba(255, 233, 168, 0.35)';
+    ellipse(context, 1080, sunY, 70, 70);
+    context.fill();
+    // Glass dome ribs.
+    context.strokeStyle = 'rgba(127, 199, 155, 0.5)';
+    context.lineWidth = 6;
+    for (const dx of [-420, -210, 0, 210, 420]) {
+      context.beginPath();
+      context.moveTo(640 + dx, 420);
+      context.quadraticCurveTo(640 + dx * 0.7, 60, 640, 40);
+      context.stroke();
+    }
+    // Walls and floor.
+    context.fillStyle = PALETTE.wall;
+    context.fillRect(0, 420, FIELD.width, FIELD.groundY - 420);
+    drawFloor();
+    // West ferns where the fireflies dance.
+    context.fillStyle = PALETTE.leafDark;
+    for (let index = 0; index < 5; index += 1) {
+      const fx = 180 + index * 34;
+      context.beginPath();
+      context.moveTo(fx, FIELD.groundY);
+      context.quadraticCurveTo(fx - 18, FIELD.groundY - 90, fx - 6, FIELD.groundY - 150);
+      context.quadraticCurveTo(fx + 10, FIELD.groundY - 90, fx + 12, FIELD.groundY);
+      context.fill();
+    }
+    // Fireflies, glowing and drifting (hidden once caught in the jar).
+    if (!state.flags.jarLight) {
+      for (const fly of state.fireflies) {
+        const fx = fly.x + Math.sin(time * fly.speed + fly.phase) * 26;
+        const fy = fly.y + Math.cos(time * fly.speed * 0.8 + fly.phase) * 16;
+        const glow = 0.5 + 0.5 * Math.sin(time * 3 + fly.phase);
+        context.fillStyle = `rgba(255, 240, 150, ${0.25 + glow * 0.35})`;
+        ellipse(context, fx, fy, 14, 14);
+        context.fill();
+        context.fillStyle = '#fff3a0';
+        ellipse(context, fx, fy, 4, 4);
+        context.fill();
+      }
+    }
+    drawPottedPlant(430, 1, PALETTE.leaf);
+    drawPottedPlant(500, 0.8, PALETTE.leafDark);
+    drawPottedPlant(820, 0.9, PALETTE.leaf);
+    drawBloom(state, time);
+    drawMoss(time);
+    drawPump(state, time);
+    // Shed door (left) and stairs (right).
+    context.fillStyle = '#6b4a2a';
+    context.fillRect(30, 400, 110, 196);
+    context.fillStyle = '#4a3220';
+    context.fillRect(44, 416, 82, 180);
+    context.fillStyle = PALETTE.brass;
+    ellipse(context, 112, 500, 5, 5);
+    context.fill();
+    context.fillStyle = '#8a6b45';
+    for (let step = 0; step < 5; step += 1) {
+      context.fillRect(1180, 560 - step * 34, 100 - step * 6, 12);
+    }
+    // Scene title.
+    text('The Greenhouse', 24, 44, 26, PALETTE.text, 'left', true);
+  }
+
+  function drawShed(state, time) {
+    const lit = state.flags.shedLit;
+    context.fillStyle = lit ? '#2a2118' : PALETTE.darkWall;
+    context.fillRect(0, 0, FIELD.width, FIELD.groundY);
+    if (lit) {
+      const glow = context.createRadialGradient(640, 300, 40, 640, 300, 700);
+      glow.addColorStop(0, 'rgba(255, 240, 150, 0.28)');
+      glow.addColorStop(1, 'rgba(255, 240, 150, 0)');
+      context.fillStyle = glow;
+      context.fillRect(0, 0, FIELD.width, FIELD.groundY);
+    }
+    // Shelves.
+    context.fillStyle = lit ? PALETTE.wood : '#14181f';
+    context.fillRect(560, 420, 320, 14);
+    context.fillRect(560, 300, 320, 14);
+    context.fillRect(880, 420, 260, 14);
+    // Pots, trowels and twine on the shelves.
+    context.fillStyle = lit ? '#b0613a' : '#10141a';
+    for (const px of [600, 660, 720]) {
+      context.beginPath();
+      context.moveTo(px - 18, 420);
+      context.lineTo(px + 18, 420);
+      context.lineTo(px + 12, 388);
+      context.lineTo(px - 12, 388);
+      context.closePath();
+      context.fill();
+    }
+    // The lost crank, glinting on the top shelf once the shed is lit.
+    if (lit && !state.flags.crankFound) {
+      const glint = 0.5 + 0.5 * Math.sin(time * 3);
+      context.fillStyle = `rgba(242, 201, 76, ${0.4 + glint * 0.5})`;
+      ellipse(context, 705, 330, 18, 18);
+      context.fill();
+      context.strokeStyle = PALETTE.brass;
+      context.lineWidth = 6;
+      context.beginPath();
+      context.arc(705, 330, 12, 0, TAU);
+      context.stroke();
+      context.beginPath();
+      context.moveTo(705, 330);
+      context.lineTo(722, 318);
+      context.stroke();
+    }
+    // Hanging tools.
+    context.fillStyle = lit ? '#7a6a55' : '#10141a';
+    for (const tx of [920, 980, 1040]) {
+      context.fillRect(tx, 380, 10, 90);
+      context.fillRect(tx - 8, 380, 26, 18);
+    }
+    drawFloor();
+    // Door back.
+    context.fillStyle = '#6b4a2a';
+    context.fillRect(30, 400, 110, 196);
+    context.fillStyle = '#4a3220';
+    context.fillRect(44, 416, 82, 180);
+    if (!lit) {
+      // Darkness: only Pim and the door are faintly visible.
+      context.fillStyle = 'rgba(3, 4, 6, 0.88)';
+      context.fillRect(0, 0, FIELD.width, FIELD.groundY);
+      context.fillStyle = 'rgba(255, 240, 150, 0.06)';
+      ellipse(context, 705, 330, 26, 26);
+      context.fill();
+    }
+    text('The Potting Shed', 24, 44, 26, lit ? PALETTE.text : '#5a6a7a', 'left', true);
+  }
+
+  function drawCanopy(state, time) {
+    // Open sky above the glass roof.
+    const sky = context.createLinearGradient(0, 0, 0, FIELD.groundY);
+    sky.addColorStop(0, PALETTE.skyCanopy);
+    sky.addColorStop(1, '#d8ecf5');
+    context.fillStyle = sky;
+    context.fillRect(0, 0, FIELD.width, FIELD.groundY);
+    context.fillStyle = PALETTE.cloud;
+    for (const [cx, cy, scale] of [[220, 110, 1], [700, 80, 0.8], [1080, 150, 1.2]]) {
+      ellipse(context, cx, cy, 70 * scale, 22 * scale);
+      context.fill();
+      ellipse(context, cx + 40 * scale, cy + 8, 50 * scale, 18 * scale);
+      context.fill();
+    }
+    // Drifting petals.
+    context.fillStyle = 'rgba(232, 106, 138, 0.7)';
+    for (const petal of state.petals) {
+      const px = petal.x + Math.sin(time * 0.7 + petal.phase) * 30;
+      const py = (petal.y + time * petal.speed) % 520;
+      ellipse(context, px, py, 7, 4);
+      context.fill();
+    }
+    // The glass roof walkway.
+    context.fillStyle = '#9fb8a8';
+    context.fillRect(0, FIELD.groundY - 40, FIELD.width, 40);
+    drawFloor();
+    // Beehive on its stand.
+    context.save();
+    context.translate(305, 330);
+    context.fillStyle = '#6b4a2a';
+    context.fillRect(-8, 90, 16, 90);
+    context.fillStyle = PALETTE.honey;
+    for (let tier = 0; tier < 3; tier += 1) {
+      const width = 120 - tier * 18;
+      roundRect(context, -width / 2, 20 - tier * 34, width, 34, 12);
+      context.fill();
+    }
+    context.fillStyle = '#3a2c1e';
+    ellipse(context, 0, 20, 8, 10);
+    context.fill();
+    context.restore();
+    // Bees circling the key.
+    const bees = state.flags.beesFed ? 2 : 5;
+    for (let index = 0; index < bees; index += 1) {
+      const angle = time * 1.4 + (index * TAU) / 5;
+      const bx = 655 + Math.cos(angle) * 70;
+      const by = 290 + Math.sin(angle * 1.3) * 36;
+      context.fillStyle = '#f2c94c';
+      ellipse(context, bx, by, 10, 7);
+      context.fill();
+      context.strokeStyle = '#3a2c1e';
+      context.lineWidth = 2;
+      context.beginPath();
+      context.moveTo(bx - 3, by - 6);
+      context.lineTo(bx - 3, by + 6);
+      context.moveTo(bx + 3, by - 6);
+      context.lineTo(bx + 3, by + 6);
+      context.stroke();
+      context.fillStyle = 'rgba(255,255,255,0.8)';
+      ellipse(context, bx - 2, by - 10, 6, 4);
+      context.fill();
+    }
+    // The brass key the bees guard, on a little cushion of moss.
+    if (!state.flags.hasKey) {
+      const bob = Math.sin(time * 2) * 4;
+      context.fillStyle = '#5d7a3a';
+      ellipse(context, 655, 560, 40, 10);
+      context.fill();
+      context.strokeStyle = PALETTE.brass;
+      context.lineWidth = 6;
+      context.beginPath();
+      context.arc(645, 520 + bob, 10, 0, TAU);
+      context.stroke();
+      context.beginPath();
+      context.moveTo(655, 520 + bob);
+      context.lineTo(682, 520 + bob);
+      context.moveTo(676, 520 + bob);
+      context.lineTo(676, 530 + bob);
+      context.moveTo(682, 520 + bob);
+      context.lineTo(682, 530 + bob);
+      context.stroke();
+    }
+    // The dome winch: brass wheel, chain up to the dome panels.
+    context.save();
+    context.translate(1065, 420);
+    context.strokeStyle = '#7a6a55';
+    context.lineWidth = 5;
+    context.beginPath();
+    context.moveTo(0, -120);
+    context.lineTo(0, -260);
+    context.stroke();
+    context.fillStyle = state.flags.domeOpen ? '#3f9e57' : PALETTE.brass;
+    context.beginPath();
+    context.arc(0, -40, 44, 0, TAU);
+    context.fill();
+    context.fillStyle = '#6b4a2a';
+    ellipse(context, 0, -40, 12, 12);
+    context.fill();
+    context.strokeStyle = PALETTE.brass;
+    context.lineWidth = 6;
+    for (let spoke = 0; spoke < 4; spoke += 1) {
+      const angle = (spoke * Math.PI) / 2 + (state.flags.domeOpen ? 0.6 : 0);
+      context.beginPath();
+      context.moveTo(0, -40);
+      context.lineTo(Math.cos(angle) * 40, -40 + Math.sin(angle) * 40);
+      context.stroke();
+    }
+    context.restore();
+    // Open dome panels when the winch has turned.
+    if (state.flags.domeOpen) {
+      context.fillStyle = 'rgba(255, 233, 168, 0.45)';
+      context.beginPath();
+      context.moveTo(480, 60);
+      context.lineTo(800, 60);
+      context.lineTo(720, 200);
+      context.lineTo(560, 200);
+      context.closePath();
+      context.fill();
+    }
+    // Stairs down.
+    context.fillStyle = '#8a6b45';
+    for (let step = 0; step < 5; step += 1) {
+      context.fillRect(30, 560 - step * 34, 100 - step * 6, 12);
+    }
+    text('The Canopy', 24, 44, 26, '#1d2b1f', 'left', true);
+  }
+
+  // ---------- overlays ----------
+
+  function drawHotspotMarkers(state, time, hoverId) {
+    for (const spot of HOTSPOTS) {
+      if (spot.scene !== state.scene) continue;
+      if (spot.id === 'crank' && (!state.flags.shedLit || state.flags.crankFound)) continue;
+      if (spot.id === 'fireflies' && state.flags.jarLight) continue;
+      if (spot.id === 'hive' && state.flags.honeyTaken) continue;
+      const cx = spot.x + spot.width / 2;
+      const cy = spot.y - 6 + Math.sin(time * 2 + spot.x) * 3;
+      const pulse = 0.55 + 0.45 * Math.sin(time * 3 + spot.x);
+      context.fillStyle = `rgba(242, 201, 76, ${0.5 + pulse * 0.4})`;
+      context.beginPath();
+      context.moveTo(cx, cy - 9);
+      context.lineTo(cx + 6, cy);
+      context.lineTo(cx, cy + 9);
+      context.lineTo(cx - 6, cy);
+      context.closePath();
+      context.fill();
+      if (hoverId === spot.id) {
+        context.strokeStyle = PALETTE.gold;
+        context.lineWidth = 3;
+        context.setLineDash([8, 6]);
+        roundRect(context, spot.x, spot.y, spot.width, spot.height, 10);
+        context.stroke();
+        context.setLineDash([]);
+        text(spot.label, cx, spot.y - 18, 18, PALETTE.text, 'center');
+      }
+    }
+  }
+
+  function drawItemIcon(item, x, y, size) {
+    context.save();
+    context.translate(x, y);
+    const s = size / 64;
+    context.scale(s, s);
+    switch (item) {
+      case 'jar': {
+        context.strokeStyle = '#dfe9dc';
+        context.lineWidth = 3;
+        roundRect(context, -14, -18, 28, 36, 6);
+        context.stroke();
+        context.fillStyle = 'rgba(190, 235, 210, 0.25)';
+        context.fill();
+        context.fillStyle = '#c9a227';
+        context.fillRect(-14, -22, 28, 6);
+        break;
+      }
+      case 'jarLight': {
+        context.strokeStyle = '#dfe9dc';
+        context.lineWidth = 3;
+        roundRect(context, -14, -18, 28, 36, 6);
+        context.stroke();
+        context.fillStyle = 'rgba(255, 240, 150, 0.75)';
+        context.fill();
+        context.fillStyle = '#fff3a0';
+        for (const [dx, dy] of [[-6, -8], [5, 2], [-2, 10]]) {
+          ellipse(context, dx, dy, 3, 3);
+          context.fill();
+        }
+        break;
+      }
+      case 'can':
+      case 'canFull': {
+        context.fillStyle = item === 'canFull' ? '#7fc79b' : '#5a6b7a';
+        roundRect(context, -16, -10, 32, 28, 6);
+        context.fill();
+        context.strokeStyle = '#42505e';
+        context.lineWidth = 4;
+        context.beginPath();
+        context.moveTo(14, -4);
+        context.quadraticCurveTo(28, -6, 26, 8);
+        context.stroke();
+        context.beginPath();
+        context.moveTo(-16, 0);
+        context.quadraticCurveTo(-28, -4, -26, -14);
+        context.stroke();
+        if (item === 'canFull') {
+          context.fillStyle = '#9fd8ff';
+          ellipse(context, 0, -12, 8, 3);
+          context.fill();
+        }
+        break;
+      }
+      case 'crank': {
+        context.strokeStyle = PALETTE.brass;
+        context.lineWidth = 6;
+        context.beginPath();
+        context.arc(0, 0, 12, 0, TAU);
+        context.stroke();
+        context.beginPath();
+        context.moveTo(0, 0);
+        context.lineTo(20, -10);
+        context.lineTo(20, 6);
+        context.stroke();
+        break;
+      }
+      case 'honey': {
+        context.fillStyle = PALETTE.honey;
+        ellipse(context, 0, 4, 18, 14);
+        context.fill();
+        context.fillStyle = '#c97e10';
+        for (const dx of [-9, 0, 9]) {
+          ellipse(context, dx, 0, 4, 4);
+          context.fill();
+        }
+        break;
+      }
+      case 'key': {
+        context.strokeStyle = PALETTE.brass;
+        context.lineWidth = 6;
+        context.beginPath();
+        context.arc(-6, 0, 10, 0, TAU);
+        context.stroke();
+        context.beginPath();
+        context.moveTo(4, 0);
+        context.lineTo(24, 0);
+        context.moveTo(18, 0);
+        context.lineTo(18, 9);
+        context.moveTo(24, 0);
+        context.lineTo(24, 9);
+        context.stroke();
+        break;
+      }
+      default:
+        break;
+    }
+    context.restore();
+  }
+
+  function drawInventory(state) {
+    context.fillStyle = PALETTE.panel;
+    context.fillRect(0, FIELD.barY, FIELD.width, FIELD.height - FIELD.barY);
+    context.fillStyle = PALETTE.panelEdge;
+    context.fillRect(0, FIELD.barY, FIELD.width, 2);
+    text('Satchel', 20, FIELD.barY + 30, 18, PALETTE.muted, 'left');
+    const slotSize = 56;
+    const gap = 10;
+    state.inventory.forEach((item, index) => {
+      const x = 110 + index * (slotSize + gap);
+      const y = FIELD.barY + 8;
+      context.fillStyle = state.selected === item ? 'rgba(242, 201, 76, 0.35)' : 'rgba(255,255,255,0.08)';
+      roundRect(context, x, y, slotSize, slotSize, 8);
+      context.fill();
+      context.strokeStyle = state.selected === item ? PALETTE.gold : 'rgba(255,255,255,0.25)';
+      context.lineWidth = state.selected === item ? 3 : 1;
+      roundRect(context, x, y, slotSize, slotSize, 8);
+      context.stroke();
+      drawItemIcon(item, x + slotSize / 2, y + slotSize / 2, 44);
+      const label = ITEMS[item]?.label ?? item;
+      text(label, x + slotSize / 2, FIELD.barY + 68, 11, state.selected === item ? PALETTE.gold : PALETTE.muted, 'center');
+    });
+    const hint = state.selected !== null
+      ? `Holding the ${ITEMS[state.selected]?.name ?? state.selected} — click something to use it, or click it again to put it away.`
+      : 'Click the ground to walk. Click a sparkling thing to use it. Click an item, then a thing, to use the item there.';
+    text(hint, FIELD.width - 20, FIELD.barY + 30, 15, PALETTE.muted, 'right');
+  }
+
+  function drawDialogue(state) {
+    if (state.dialogue === null) return;
+    const line = state.dialogue.lines[state.dialogue.index];
+    // High on the glass, above the actors, so the speaker stays visible behind the words.
+    const boxX = 140;
+    const boxY = 64;
+    const boxWidth = FIELD.width - 280;
+    const lines = wrapLines(line, boxWidth - 60, 24, true);
+    const boxHeight = 60 + lines.length * 32;
+    context.fillStyle = 'rgba(18, 41, 28, 0.96)';
+    roundRect(context, boxX, boxY, boxWidth, boxHeight, 14);
+    context.fill();
+    context.strokeStyle = PALETTE.panelEdge;
+    context.lineWidth = 2;
+    roundRect(context, boxX, boxY, boxWidth, boxHeight, 14);
+    context.stroke();
+    lines.forEach((wrapped, index) => {
+      text(wrapped, boxX + 30, boxY + 46 + index * 32, 24, PALETTE.text, 'left', true);
+    });
+    text('click to continue', boxX + boxWidth - 24, boxY + boxHeight - 14, 14, PALETTE.muted, 'right');
+  }
+
+  function drawMessage(state) {
+    if (state.message === '') return;
+    const lines = wrapLines(state.message, FIELD.width - 120, 20, true);
+    const boxHeight = 16 + lines.length * 26;
+    context.fillStyle = 'rgba(13, 26, 18, 0.85)';
+    roundRect(context, 60, FIELD.barY - boxHeight - 16, FIELD.width - 120, boxHeight, 10);
+    context.fill();
+    lines.forEach((line, index) => {
+      text(line, FIELD.width / 2, FIELD.barY - boxHeight + 10 + index * 26, 20, PALETTE.text, 'center', true);
+    });
+  }
+
+  function drawClock(state) {
+    const minutes = Math.ceil(state.minutesLeft);
+    text(`${minutes} min to sunrise`, FIELD.width - 24, 44, 22, PALETTE.text, 'right', true);
+  }
+
+  function drawEnd(state, time) {
+    // Sunrise: the whole frame warms, rays pour from the open dome, the bloom stands open.
+    const rays = context.createLinearGradient(0, 0, 0, FIELD.height);
+    rays.addColorStop(0, '#ffe9a8');
+    rays.addColorStop(0.6, '#f7c873');
+    rays.addColorStop(1, '#3f9e57');
+    context.fillStyle = rays;
+    context.fillRect(0, 0, FIELD.width, FIELD.height);
+    context.save();
+    context.translate(640, 130);
+    context.fillStyle = 'rgba(255, 255, 255, 0.5)';
+    for (let index = 0; index < 12; index += 1) {
+      const angle = (index * TAU) / 12 + time * 0.05;
+      context.beginPath();
+      context.moveTo(0, 0);
+      context.lineTo(Math.cos(angle - 0.08) * 560, Math.sin(angle - 0.08) * 560);
+      context.lineTo(Math.cos(angle + 0.08) * 560, Math.sin(angle + 0.08) * 560);
+      context.closePath();
+      context.fill();
+    }
+    context.fillStyle = '#fff3c4';
+    ellipse(context, 0, 0, 70, 70);
+    context.fill();
+    context.restore();
+    drawFloor();
+    drawBloom(state, time);
+    drawPim(state, time);
+    // Pim stands beside the bloom, looking up.
+    context.fillStyle = 'rgba(18, 41, 28, 0.92)';
+    roundRect(context, 240, 180, 800, 210, 16);
+    context.fill();
+    context.strokeStyle = PALETTE.gold;
+    context.lineWidth = 3;
+    roundRect(context, 240, 180, 800, 210, 16);
+    context.stroke();
+    text('The Heart Bloom wakes', 640, 250, 46, PALETTE.text, 'center', true);
+    text('Watered, sunlit, and right on time — one minute before sunrise.', 640, 300, 24, PALETTE.muted, 'center', true);
+    text('Pim did it. The conservatory will sing all summer.', 640, 340, 24, PALETTE.muted, 'center', true);
+    text('Click to play again', 640, 372, 20, PALETTE.gold, 'center');
+  }
+
+  function drawTitle(state, time) {
+    drawGreenhouse(state, time);
+    drawPim(state, time);
+    context.fillStyle = 'rgba(13, 26, 18, 0.82)';
+    context.fillRect(0, 150, FIELD.width, 240);
+    text('The Clockwork Conservatory', 640, 230, 56, PALETTE.text, 'center', true);
+    text('A point-and-click adventure — help Pim wake the Heart Bloom before sunrise.', 640, 280, 24, PALETTE.muted, 'center', true);
+    text('Click anywhere to begin', 640, 350, 22, PALETTE.gold, 'center');
+  }
+
+  /** Paint one frame: the scene, the actors, the markers, then the HUD and panels. */
+  function draw(state, screen, hoverId) {
+    const time = state.elapsed;
+    context.setTransform(1, 0, 0, 1, 0, 0);
+    context.fillStyle = PALETTE.backdrop;
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.setTransform(view.scale, 0, 0, view.scale, view.x, view.y);
+    if (screen === SCREEN_TITLE) {
+      drawTitle(state, time);
+      return;
+    }
+    if (screen === SCREEN_END) {
+      drawEnd(state, time);
+      drawInventory(state);
+      return;
+    }
+    if (state.scene === SCENE_GREENHOUSE) drawGreenhouse(state, time);
+    else if (state.scene === SCENE_SHED) drawShed(state, time);
+    else if (state.scene === SCENE_CANOPY) drawCanopy(state, time);
+    drawPim(state, time);
+    drawHotspotMarkers(state, time, hoverId);
+    drawClock(state);
+    drawMessage(state);
+    drawDialogue(state);
+    drawInventory(state);
+  }
+
+  resize();
+  window.addEventListener('resize', resize);
+  return { draw };
 }

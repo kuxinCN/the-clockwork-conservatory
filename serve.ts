@@ -47,6 +47,11 @@ createServer((request, response) => {
     return;
   }
   if (pathname.endsWith('/')) pathname += 'index.html';
+  // game/ is also reachable under its own name (/game/index.html), as well as at the root.
+  if (pathname === '/game' || pathname.startsWith('/game/')) {
+    pathname = pathname.slice(5) || '/';
+    if (pathname.endsWith('/')) pathname += 'index.html';
+  }
   const file = resolve(join(root, normalize(pathname)));
   if (file !== root && !file.startsWith(root + sep)) {
     response.writeHead(403).end('forbidden');
